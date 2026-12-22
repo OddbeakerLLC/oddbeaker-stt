@@ -61,8 +61,16 @@ Functions:
 - transcribe_bytes(pcm16, settings=None, *, sample_rate=16000) -> IntentResult
 - transcribe_file(path_or_bytes, settings=None) -> IntentResult
 
+### src/oddbeaker_stt/dictionary.py
+Personal dictionary: user-learned `{said, meant}` corrections (e.g. "bus agent" → "BizAgent"), applied as a whisper hotword prompt + deterministic post-transcription replacement pass. Pure string handling, no backend imports.
+
+Functions:
+- parse_dictionary(raw) -> list[dict]
+- apply_replacements(text, entries) -> tuple[str, int]
+- hotword_prompt(entries, base=None) -> str
+
 ### src/oddbeaker_stt/service.py
-Canonical FastAPI surface: `/health`, `/transcribe` (multipart upload), `/sessions*` (create/feed/status/finish/delete) + CLI.
+Canonical FastAPI surface: `/health`, `/transcribe` (multipart upload, optional `replacements` form field = JSON dictionary pairs), `/sessions*` (create/feed/status/finish/delete) + CLI.
 
 Functions:
 - create_app(settings=None)
@@ -72,7 +80,7 @@ Functions:
 Env-driven `Settings`.
 
 ### tests/
-- test_core.py, test_service.py, test_session.py, test_turn.py — cleanup parsing/fallbacks (incl. LLM-down fallback), null-backend e2e, HTTP contract tests (one-shot + full session flow, error codes 400/413/500), turn detection incl. custom detector injection.
+- test_core.py, test_service.py, test_session.py, test_turn.py, test_dictionary.py — cleanup parsing/fallbacks (incl. LLM-down fallback), null-backend e2e, HTTP contract tests (one-shot + full session flow, error codes 400/413/500), turn detection incl. custom detector injection, dictionary parse/replace/prompt + `/transcribe` replacements contract.
 
 ## Key Integrations
 
@@ -84,7 +92,7 @@ Env-driven `Settings`.
 
 ## Active Work
 
-- None — v1 is feature-complete and stable; maintenance-only.
+- Voice dictionary (2026-12-22, hub dispatch): `/transcribe` accepts an optional `replacements` form field (JSON `[{said, meant}]` from the caller's per-user dictionary); pairs bias whisper via `initial_prompt` and are applied as an idempotent case-insensitive whole-phrase replacement pass on verbatim (pre-cleanup) and cleaned output; response gains `dictionary_applied`. Backward compatible (field omitted = unchanged). **Live :9202 service still runs the previous build — needs `systemctl --user restart oddbeaker-stt` to pick this up (operator action).**
 
 ## Known Issues
 

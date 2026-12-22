@@ -28,8 +28,13 @@ class Transcript:
 class STTBackend(Protocol):
     name: str
 
-    def transcribe(self, pcm16: bytes, sample_rate: int = 16000) -> Transcript:
-        """Transcribe PCM16 mono audio bytes to verbatim text."""
+    def transcribe(self, pcm16: bytes, sample_rate: int = 16000,
+                   initial_prompt: str | None = None) -> Transcript:
+        """Transcribe PCM16 mono audio bytes to verbatim text.
+
+        ``initial_prompt`` is an optional backend hint (whisper biasing
+        toward dictionary terms); backends that do not support it ignore it.
+        """
         ...
 
 
@@ -41,7 +46,8 @@ class NullSTT:
     def __init__(self, text: str = "this is a null transcription"):
         self.text = text
 
-    def transcribe(self, pcm16: bytes, sample_rate: int = 16000) -> Transcript:
+    def transcribe(self, pcm16: bytes, sample_rate: int = 16000,
+                   initial_prompt: str | None = None) -> Transcript:
         return Transcript(text=self.text)
 
 
@@ -57,10 +63,12 @@ class FasterWhisperSTT:
         self._model = WhisperModel(model, device=device, compute_type=compute_type)
         self._language = language
 
-    def transcribe(self, pcm16: bytes, sample_rate: int = 16000) -> Transcript:
+    def transcribe(self, pcm16: bytes, sample_rate: int = 16000,
+                   initial_prompt: str | None = None) -> Transcript:
         audio = np.frombuffer(pcm16, dtype=np.int16).astype(np.float32) / 32768.0
         segments, info = self._model.transcribe(
-            audio, language=self._language, beam_size=1, vad_filter=False
+            audio, language=self._language, beam_size=1, vad_filter=False,
+            initial_prompt=initial_prompt or None,
         )
         text = " ".join(s.text.strip() for s in segments).strip()
         return Transcript(text=text, language=info.language,

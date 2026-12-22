@@ -5,6 +5,8 @@ Python library import path stays available as a secondary surface. The
 service is a thin adapter over the library and adds:
 
 - ``POST /transcribe``           one-shot: audio file -> verbatim + cleaned + corrections
+                                 (optional ``replacements`` form field: personal-dictionary
+                                 {said, meant} pairs, hotword-prompted + post-applied)
 - ``POST /sessions``             start a streaming session (turn-end detection server-side)
 - ``POST /sessions/{id}/audio``  feed PCM16 mono chunks
 - ``GET  /sessions/{id}``        poll status (has_speech / turn_ended / buffered_seconds)
@@ -23,10 +25,11 @@ import time
 import uuid
 
 import anyio
-from fastapi import FastAPI, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import JSONResponse
 
 from .config import Settings
+from .dictionary import apply_replacements, hotword_prompt, parse_dictionary
 
 VERSION = "0.2.0"
 
@@ -42,17 +45,39 @@ def create_app(settings: Settings | None = None):
     # --- shared, lazily-loaded backends (whisper model loads once) ---------
     _stt = load_stt(settings)
 
-    def _run_transcribe(data: bytes) -> dict:
+    def _run_transcribe(data: bytes, replacements: list[dict] | None = None) -> dict:
         from .cleanup import IntentCleaner
         from .llm import load_llm
 
+        entries = parse_dictionary(replacements)
         pcm16 = decode_audio_file(data)
-        transcript = _stt.transcribe(pcm16, 16000)
+        # Dictionary terms bias whisper (hotword prompt), then a deterministic
+        # replacement pass guarantees learned corrections stick even when the
+        # model still mishears. Applied to verbatim (pre-cleanup, so the LLM
+        # sees the corrected text) and again to the cleaned output (the LLM
+        # may rephrase; the pass is idempotent).
+        prompt = hotword_prompt(entries) if entries else None
+        transcript = _stt.transcribe(pcm16, 16000, initial_prompt=prompt)
+        verbatim = transcript.text
+        applied = 0
+        if entries:
+            verbatim, applied = apply_replacements(verbatim, entries)
+            transcript = type(transcript)(
+                text=verbatim, language=transcript.language,
+                duration_s=transcript.duration_s)
         cleaner = IntentCleaner(load_llm(settings))
         cleanup = cleaner.clean(transcript.text)
-        return IntentResult.from_parts(
+        if entries:
+            cleaned, cleaned_applied = apply_replacements(cleanup.cleaned, entries)
+            applied += cleaned_applied
+            cleanup = type(cleanup)(
+                cleaned=cleaned, corrections=cleanup.corrections,
+                notes=cleanup.notes, raw_reply=cleanup.raw_reply)
+        result = IntentResult.from_parts(
             transcript, cleanup, _stt.name, cleaner.llm.name
         ).to_dict()
+        result["dictionary_applied"] = applied
+        return result
 
     # --- one-shot -----------------------------------------------------------
     @app.get("/health")
@@ -65,7 +90,17 @@ def create_app(settings: Settings | None = None):
         }
 
     @app.post("/transcribe")
-    async def transcribe(file: UploadFile = File(...)):
+    async def transcribe(
+        file: UploadFile = File(...),
+        replacements: str = Form(""),
+    ):
+        """One-shot transcription.
+
+        ``replacements``: optional JSON array of ``{said, meant}`` pairs from
+        the caller's personal dictionary (learned from user edits). Pairs bias
+        whisper via initial_prompt and are applied as a deterministic
+        post-transcription replacement pass; omitted = unchanged behavior.
+        """
         data = await file.read()
         if len(data) > settings.max_upload_mb * 1024 * 1024:
             return JSONResponse(
@@ -73,7 +108,8 @@ def create_app(settings: Settings | None = None):
                 content={"error": f"upload exceeds {settings.max_upload_mb} MB"},
             )
         try:
-            return await anyio.to_thread.run_sync(_run_transcribe, data)
+            return await anyio.to_thread.run_sync(
+                _run_transcribe, data, parse_dictionary(replacements))
         except ValueError as exc:
             return JSONResponse(status_code=400, content={"error": str(exc)})
         except Exception as exc:  # noqa: BLE001 - backend errors are server faults

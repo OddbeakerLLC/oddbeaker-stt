@@ -75,7 +75,7 @@ def test_transcribe_backend_crash_returns_500(monkeypatch):
     class BrokenSTT:
         name = "broken"
 
-        def transcribe(self, pcm16, sample_rate=16000):
+        def transcribe(self, pcm16, sample_rate=16000, initial_prompt=None):
             raise RuntimeError("engine exploded")
 
     monkeypatch.setattr(stt_mod, "load_stt", lambda settings: BrokenSTT())
